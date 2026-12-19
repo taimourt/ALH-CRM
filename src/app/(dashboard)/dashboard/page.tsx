@@ -1384,6 +1384,8 @@ export default function DashboardPage() {
                             variant={
                               lead.stage === 'CLOSED_WON'
                                 ? 'success'
+                                : lead.stage === 'CLOSED_LOST'
+                                ? 'danger'
                                 : lead.stage === 'NEW'
                                 ? 'warning'
                                 : lead.stage === 'TOKEN'

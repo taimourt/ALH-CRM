@@ -84,6 +84,7 @@ const STAGES = [
   { id: 'NEGOTIATION', label: 'Negotiation', color: 'bg-orange-500', border: 'border-orange-500/40', bgLight: 'bg-orange-500/10' },
   { id: 'TOKEN', label: 'Token Money', color: 'bg-teal-500', border: 'border-teal-500/40', bgLight: 'bg-teal-500/10' },
   { id: 'CLOSED_WON', label: 'Closed Deal', color: 'bg-emerald-600', border: 'border-emerald-500/40', bgLight: 'bg-emerald-500/10' },
+  { id: 'CLOSED_LOST', label: 'Closed Lost', color: 'bg-rose-600', border: 'border-rose-500/40', bgLight: 'bg-rose-500/10' },
 ];
 
 function LeadsPageContent() {
@@ -1020,7 +1021,7 @@ function LeadsPageContent() {
                           {formatPKR(lead.budgetMax || 15000000)}
                         </td>
                         <td className="p-3.5">
-                          <Badge variant="purple">{lead.stage}</Badge>
+                          <Badge variant={lead.stage === 'CLOSED_LOST' ? 'danger' : 'purple'}>{lead.stage}</Badge>
                         </td>
                         <td className="p-3.5" onClick={(e) => e.stopPropagation()}>
                           {lead.assignedAgent ? (
@@ -1710,7 +1711,7 @@ function LeadsPageContent() {
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-slate-500">Current Pipeline Stage</span>
-                <Badge variant="purple">{selectedLead.stage}</Badge>
+                <Badge variant={selectedLead.stage === 'CLOSED_LOST' ? 'danger' : 'purple'}>{selectedLead.stage}</Badge>
               </div>
             </div>
 
@@ -1799,7 +1800,9 @@ function LeadsPageContent() {
                     onClick={() => handleStageChange(selectedLead.id, s.id)}
                     className={`p-2 rounded-lg text-left font-semibold text-[11px] border transition-all ${
                       selectedLead.stage === s.id
-                        ? 'border-brand-500 bg-brand-500/10 text-brand-600'
+                        ? s.id === 'CLOSED_LOST'
+                          ? 'border-rose-500 bg-rose-500/10 text-rose-600'
+                          : 'border-brand-500 bg-brand-500/10 text-brand-600'
                         : 'border-slate-200 dark:border-slate-800 text-slate-600 hover:border-slate-300'
                     }`}
                   >

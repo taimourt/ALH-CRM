@@ -47,6 +47,7 @@ const STAGES = [
   { id: 'NEGOTIATION', label: 'Negotiation' },
   { id: 'TOKEN', label: 'Token Money' },
   { id: 'CLOSED_WON', label: 'Closed Deal' },
+  { id: 'CLOSED_LOST', label: 'Closed Lost' },
 ];
 
 const SOCIETIES = [

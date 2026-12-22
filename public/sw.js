@@ -1,4 +1,4 @@
-const CACHE_VERSION = "alh-crm-v2";
+const CACHE_VERSION = "alh-crm-v3";
 const STATIC_CACHE = `alh-static-${CACHE_VERSION}`;
 const DYNAMIC_CACHE = `alh-dynamic-${CACHE_VERSION}`;
 const API_CACHE = `alh-api-${CACHE_VERSION}`;
@@ -156,4 +156,70 @@ self.addEventListener("message", (event) => {
   if (event.data && event.data.type === "SKIP_WAITING") {
     self.skipWaiting();
   }
+});
+
+// 5. Web Push Event: Show native PWA notification even when app is closed
+self.addEventListener("push", (event) => {
+  let payload = {
+    title: "ALH CRM Alert",
+    body: "You have a new update in ALH CRM.",
+    url: "/leads",
+    tag: "alh-crm-general",
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      payload = {
+        ...payload,
+        ...parsed,
+      };
+    } catch {
+      payload.body = event.data.text() || payload.body;
+    }
+  }
+
+  const options = {
+    body: payload.body,
+    icon: "/icons/icon-192x192.png",
+    badge: "/icons/icon-96x96.png",
+    vibrate: [200, 100, 200],
+    tag: payload.tag || "alh-crm-lead",
+    renotify: true,
+    requireInteraction: true,
+    data: {
+      url: payload.url || "/leads",
+    },
+    actions: [
+      { action: "open", title: "Open in CRM" },
+    ],
+  };
+
+  event.waitUntil(self.registration.showNotification(payload.title, options));
+});
+
+// 6. Notification Click Event: Focus existing PWA window or open target route
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+
+  const targetUrl = (event.notification.data && event.notification.data.url) || "/leads";
+  const resolvedUrl = new URL(targetUrl, self.location.origin).href;
+
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if (client.url.startsWith(self.location.origin) && "focus" in client) {
+          return client.focus().then((focused) => {
+            if (focused && "navigate" in focused) {
+              return focused.navigate(resolvedUrl);
+            }
+            return focused;
+          });
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(resolvedUrl);
+      }
+    })
+  );
 });

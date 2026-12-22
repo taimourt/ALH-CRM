@@ -61,6 +61,7 @@ model User {
   ledTeams            Team[]          @relation("TeamLeader")
   emailChangeRequests EmailChangeRequest[] @relation("UserEmailChangeRequests")
   reviewedEmailChanges EmailChangeRequest[] @relation("EmailChangeReviewer")
+  pushSubscriptions   PushSubscription[]
 }
 
 model Department {
@@ -328,6 +329,18 @@ model Notification {
   read      Boolean  @default(false)
   link      String?
   createdAt DateTime @default(now())
+}
+
+model PushSubscription {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  userAgent String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 model EmailTemplate {

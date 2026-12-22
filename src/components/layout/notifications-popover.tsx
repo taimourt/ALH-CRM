@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { cn } from '@/lib/utils';
+import { PushNotificationControl } from '@/components/pwa/push-notification-control';
 
 export interface NotificationItem {
   id: string;
@@ -452,6 +453,9 @@ export function NotificationsPopover() {
               </div>
             </div>
           </div>
+
+          {/* PWA Push Alerts Opt-In Bar */}
+          <PushNotificationControl />
 
           {/* Notifications List */}
           <div className="max-h-[360px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/60 custom-scrollbar">

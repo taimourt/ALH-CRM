@@ -3,6 +3,7 @@ import { prisma } from '@/lib/db';
 import { getCurrentUser } from '@/lib/auth';
 import { assignLeadRoundRobin } from '@/lib/lead-assignment';
 import { createCRMNotification } from '@/lib/notifications';
+import { sendPushToUsers } from '@/lib/push-notifications';
 import { triggerWorkflow } from '@/lib/automation';
 
 export async function GET(request: Request) {
@@ -132,6 +133,22 @@ export async function POST(request: Request) {
       } catch (assignErr) {
         console.error('Auto Round-Robin error on lead create:', assignErr);
       }
+    } else if (initialAgentId && initialAgentId !== user.id) {
+      // Explicit assignment by management -> notify target sales agent (in-app + PWA push)
+      await createCRMNotification({
+        userIds: [initialAgentId],
+        notifyManagement: false,
+        title: '👤 New Lead Assigned to You',
+        message: `Lead "${newLead.name}" (${newLead.phone}) was assigned to you by ${user.name || 'Management'}.`,
+        type: 'LEAD',
+        link: '/leads',
+      });
+      await sendPushToUsers([initialAgentId], {
+        title: '👤 New Lead Assigned to You',
+        body: `${newLead.name} (${newLead.phone}) • ${newLead.preferredSociety || 'New Inquiry'}`,
+        url: '/leads',
+        tag: `lead-assigned-${newLead.id}`,
+      });
     }
 
     // Trigger workflow (WhatsApp greeting, agent task or unassigned manager alert)
@@ -229,6 +246,27 @@ export async function PATCH(request: Request) {
         assignedAgent: true,
       },
     });
+
+    // Notify newly assigned sales agent if assignment changed via PATCH edit
+    if (
+      updated.assignedAgentId &&
+      updated.assignedAgentId !== existingLead.assignedAgentId
+    ) {
+      await createCRMNotification({
+        userIds: [updated.assignedAgentId],
+        notifyManagement: false,
+        title: '👤 Lead Assigned to You',
+        message: `Lead "${updated.name}" (${updated.phone}) was assigned to you by ${user.name || 'Management'}.`,
+        type: 'LEAD',
+        link: '/leads',
+      });
+      await sendPushToUsers([updated.assignedAgentId], {
+        title: '👤 New Lead Assigned to You',
+        body: `${updated.name} (${updated.phone}) assigned by ${user.name || 'Management'}`,
+        url: '/leads',
+        tag: `lead-assigned-${updated.id}`,
+      });
+    }
 
     // Notify on lead update / stage change
     if (stage && stage !== existingLead.stage) {

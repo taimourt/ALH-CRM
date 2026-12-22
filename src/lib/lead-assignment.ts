@@ -3,6 +3,7 @@ import { queueAndSendEmail } from './email-service';
 import { recordAuditLog } from './audit';
 import { formatPKR } from './utils';
 import { createCRMNotification } from './notifications';
+import { sendPushToUsers } from './push-notifications';
 import { isRoundRobinEnabled, getRoundRobinSettingDetails } from './settings';
 
 export interface RoundRobinAgent {
@@ -230,6 +231,14 @@ export async function assignLeadRoundRobin(leadId: string, options?: { force?: b
     link: '/leads',
   });
 
+  // Send native PWA Web Push notification directly to the assigned sales agent
+  await sendPushToUsers([selectedAgent.id], {
+    title: '⚡ New Lead Assigned to You',
+    body: `${lead.name} (${lead.phone}) • ${lead.preferredSociety || 'Islamabad/Rawalpindi'}`,
+    url: '/leads',
+    tag: `lead-assigned-${lead.id}`,
+  });
+
   return updatedLead;
 }
 
@@ -347,6 +356,14 @@ export async function reassignLeadManually({
   } catch (notifErr) {
     console.error('[In-App Notification Error]:', notifErr);
   }
+
+  // Send native PWA Web Push notification to newly assigned agent
+  await sendPushToUsers([newAgent.id], {
+    title: '👤 New Lead Assigned to You',
+    body: `${lead.name} (${lead.phone}) assigned by ${actorName || 'Management'}`,
+    url: '/leads',
+    tag: `lead-assigned-${lead.id}`,
+  });
 
   return updatedLead;
 }
@@ -481,6 +498,14 @@ export async function checkAndEnforce24hLeadSLA() {
           read: false,
         },
       }).catch(() => {});
+
+      // Send native PWA Web Push notification to escalated agent
+      await sendPushToUsers([nextAgent.id], {
+        title: '🚨 Urgent Lead Reassigned to You',
+        body: `${lead.name} (${lead.phone}) escalated after 24h SLA inactivity.`,
+        url: '/leads',
+        tag: `lead-sla-${lead.id}`,
+      });
     } catch (err) {
       console.error('SLA Notification Error:', err);
     }

@@ -35,13 +35,27 @@ export function PWAProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    // 1. Register Service Worker
+    // 1. Register Service Worker & silently keep existing push subscription bound to logged-in user
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
         navigator.serviceWorker
           .register('/sw.js')
-          .then((registration) => {
+          .then(async (registration) => {
             console.log('[PWA] Service Worker registered successfully:', registration.scope);
+            if ('PushManager' in window && 'Notification' in window && Notification.permission === 'granted') {
+              try {
+                const sub = await registration.pushManager.getSubscription();
+                if (sub) {
+                  await fetch('/api/push/subscribe', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(sub.toJSON()),
+                  });
+                }
+              } catch {
+                // Silent sync failure when offline or unauthenticated
+              }
+            }
           })
           .catch((error) => {
             console.warn('[PWA] Service Worker registration failed:', error);

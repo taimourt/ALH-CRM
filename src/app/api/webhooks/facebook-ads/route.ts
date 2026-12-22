@@ -1,8 +1,227 @@
+import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { triggerWorkflow } from '@/lib/automation';
 import { recordAuditLog } from '@/lib/audit';
 import { assignLeadRoundRobin } from '@/lib/lead-assignment';
+
+const META_GRAPH_VERSION = 'v21.0';
+const DEFAULT_VERIFY_TOKEN = 'alh_meta_verify_2026';
+
+interface ParsedLeadFields {
+  name: string;
+  phone: string;
+  email: string;
+  preferredSociety: string;
+  preferredSize: string;
+  budgetMax: number | null;
+  extraNotes: string[];
+}
+
+function normalizePakistanPhone(raw: string): string {
+  const digits = String(raw || '').replace(/[^0-9]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0092')) return '0' + digits.slice(4);
+  if (digits.startsWith('92') && digits.length >= 12) return '0' + digits.slice(2);
+  if (digits.length === 10 && digits.startsWith('3')) return '0' + digits;
+  return digits;
+}
+
+function parseBudget(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+
+  const str = String(raw).toLowerCase().replace(/,/g, '').trim();
+  const numMatch = str.match(/(\d+(?:\.\d+)?)/);
+  if (!numMatch) return null;
+
+  const num = parseFloat(numMatch[1]);
+  if (!Number.isFinite(num)) return null;
+
+  if (str.includes('crore') || /\bcr\b/.test(str)) return Math.round(num * 10000000);
+  if (str.includes('lakh') || str.includes('lac')) return Math.round(num * 100000);
+  return num;
+}
+
+function verifyMetaSignature(rawBody: string, signatureHeader: string | null, appSecret: string): boolean {
+  if (!signatureHeader || !signatureHeader.startsWith('sha256=')) {
+    return false;
+  }
+  const providedSig = signatureHeader.slice('sha256='.length);
+  const expectedSig = crypto.createHmac('sha256', appSecret).update(rawBody, 'utf8').digest('hex');
+
+  const providedBuf = Buffer.from(providedSig, 'hex');
+  const expectedBuf = Buffer.from(expectedSig, 'hex');
+  if (providedBuf.length !== expectedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(providedBuf, expectedBuf);
+}
+
+function extractLeadFromFieldData(fieldData: any[]): ParsedLeadFields {
+  let fullName = '';
+  let firstName = '';
+  let lastName = '';
+  let phone = '';
+  let email = '';
+  let preferredSociety = '';
+  let preferredSize = '';
+  let budgetMax: number | null = null;
+  const extraNotes: string[] = [];
+
+  for (const field of fieldData) {
+    const key = String(field?.name || '').toLowerCase().trim();
+    const rawVal = Array.isArray(field?.values) ? field.values[0] : field?.values;
+    const val = String(rawVal ?? '').trim();
+    if (!val) continue;
+
+    if (key === 'full_name' || key === 'name' || key.includes('full_name')) {
+      fullName = val;
+    } else if (key === 'first_name') {
+      firstName = val;
+    } else if (key === 'last_name') {
+      lastName = val;
+    } else if (
+      key.includes('phone') ||
+      key.includes('mobile') ||
+      key.includes('whatsapp') ||
+      key.includes('contact_number')
+    ) {
+      if (!phone) phone = val;
+    } else if (key.includes('email')) {
+      email = val;
+    } else if (
+      key.includes('society') ||
+      key.includes('project') ||
+      key.includes('location') ||
+      key.includes('area')
+    ) {
+      preferredSociety = val;
+    } else if (key.includes('size') || key.includes('marla') || key.includes('kanal')) {
+      preferredSize = val;
+      extraNotes.push(`${field.name}: ${val}`);
+    } else if (key.includes('budget') || key.includes('price') || key.includes('investment')) {
+      const parsed = parseBudget(val);
+      if (parsed && parsed >= 100000) budgetMax = parsed;
+      extraNotes.push(`${field.name}: ${val}`);
+    } else {
+      extraNotes.push(`${field.name}: ${val}`);
+    }
+  }
+
+  const name = (fullName || `${firstName} ${lastName}`).trim();
+
+  return {
+    name,
+    phone,
+    email,
+    preferredSociety,
+    preferredSize,
+    budgetMax,
+    extraNotes,
+  };
+}
+
+async function fetchMetaLeadDetails(leadgenId: string, accessToken: string) {
+  const fields = [
+    'id',
+    'created_time',
+    'ad_id',
+    'ad_name',
+    'adset_id',
+    'adset_name',
+    'campaign_id',
+    'campaign_name',
+    'form_id',
+    'is_organic',
+    'platform',
+    'field_data',
+  ].join(',');
+
+  const url = `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(leadgenId)}?fields=${encodeURIComponent(fields)}`;
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+    cache: 'no-store',
+  });
+
+  const data = await res.json();
+  if (!res.ok) {
+    const errMsg = data?.error?.message || `Meta Graph API returned ${res.status}`;
+    throw new Error(errMsg);
+  }
+  return data;
+}
+
+async function upsertLeadAndTriggerWorkflow(params: {
+  name: string;
+  phone: string;
+  email?: string;
+  preferredSociety?: string;
+  preferredSize?: string;
+  budgetMax?: number | null;
+  notes: string;
+  metaMetadata?: Record<string, any>;
+}) {
+  const cleanPhone = normalizePakistanPhone(params.phone);
+  if (!cleanPhone) {
+    throw new Error('Lead is missing a valid phone number');
+  }
+
+  const existing = await prisma.lead.findFirst({
+    where: { phone: cleanPhone },
+  });
+
+  if (existing) {
+    return { lead: existing, duplicate: true };
+  }
+
+  const lead = await prisma.lead.create({
+    data: {
+      name: params.name || 'Facebook Lead Ad Prospect',
+      phone: cleanPhone,
+      email: params.email || null,
+      source: 'FACEBOOK_ADS',
+      stage: 'NEW',
+      score: 80,
+      preferredSociety: params.preferredSociety || 'New City (Phase 2 & Paradise)',
+      preferredSize: params.preferredSize || '5 MARLA',
+      budgetMax: params.budgetMax ?? 18500000,
+      notes: params.notes,
+      assignedAgentId: null,
+      assignedAt: null,
+      slaStatus: 'ON_TRACK',
+    },
+  });
+
+  try {
+    await assignLeadRoundRobin(lead.id);
+  } catch (assignErr) {
+    console.error('[FACEBOOK ADS] Round-robin assignment error:', assignErr);
+  }
+
+  try {
+    await triggerWorkflow('NEW_LEAD_CREATED', { leadId: lead.id });
+  } catch (wfErr) {
+    console.error('[FACEBOOK ADS] Automation workflow error:', wfErr);
+  }
+
+  await recordAuditLog({
+    action: 'WEBHOOK_LEAD_INGESTED',
+    targetType: 'LEAD',
+    targetId: lead.id,
+    afterValue: {
+      source: 'FACEBOOK_ADS',
+      leadName: lead.name,
+      phone: cleanPhone,
+      ...(params.metaMetadata || {}),
+    },
+  });
+
+  return { lead, duplicate: false };
+}
 
 // Meta Webhook Verification Handshake (GET)
 export async function GET(request: Request) {
@@ -11,10 +230,10 @@ export async function GET(request: Request) {
   const token = searchParams.get('hub.verify_token');
   const challenge = searchParams.get('hub.challenge');
 
-  const EXPECTED_TOKEN = process.env.META_VERIFY_TOKEN || 'alh_meta_verify_2026';
+  const expectedToken = process.env.META_VERIFY_TOKEN || DEFAULT_VERIFY_TOKEN;
 
-  if (mode === 'subscribe' && token === EXPECTED_TOKEN) {
-    console.log('[META WEBHOOK] Verification challenge passed.');
+  if (mode === 'subscribe' && token === expectedToken) {
+    console.log('[FACEBOOK ADS WEBHOOK] Verification challenge passed.');
     return new Response(challenge || 'OK', { status: 200 });
   }
 
@@ -22,82 +241,199 @@ export async function GET(request: Request) {
 }
 
 // Inbound Meta Lead Gen Webhook (POST)
+// Supports:
+// 1. Official Meta Lead Ads webhook envelope (object: "page", entry[].changes[].value.leadgen_id)
+//    -> Fetches full contact details via Meta Graph API using META_PAGE_ACCESS_TOKEN
+// 2. Direct JSON / Zapier / Make.com / CRM simulator payloads (flat fields or field_data[])
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
+    const rawBody = await request.text();
+    let body: any;
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
+      return NextResponse.json({ status: 'error', error: 'Invalid JSON payload' }, { status: 400 });
+    }
+
+    const isMetaEnvelope = body?.object === 'page' && Array.isArray(body?.entry);
+    const appSecret = process.env.META_APP_SECRET;
+    const signatureHeader = request.headers.get('x-hub-signature-256');
+
+    if (appSecret && (signatureHeader || isMetaEnvelope)) {
+      const valid = verifyMetaSignature(rawBody, signatureHeader, appSecret);
+      if (!valid) {
+        console.warn('[FACEBOOK ADS WEBHOOK] Invalid X-Hub-Signature-256 signature.');
+        return NextResponse.json({ status: 'error', error: 'Invalid webhook signature' }, { status: 403 });
+      }
+    }
+
     console.log('[FACEBOOK ADS WEBHOOK RECEIVED]:', JSON.stringify(body));
 
+    // --- Branch 1: Official Meta Leadgen Webhook Envelope ---
+    if (isMetaEnvelope) {
+      const leadgenEvents: Array<{
+        leadgenId: string;
+        formId?: string;
+        adId?: string;
+        pageId?: string;
+        createdTime?: number;
+      }> = [];
+
+      for (const entry of body.entry) {
+        for (const change of entry?.changes || []) {
+          if (change?.field === 'leadgen' && change?.value?.leadgen_id) {
+            leadgenEvents.push({
+              leadgenId: String(change.value.leadgen_id),
+              formId: change.value.form_id ? String(change.value.form_id) : undefined,
+              adId: change.value.ad_id ? String(change.value.ad_id) : undefined,
+              pageId: change.value.page_id ? String(change.value.page_id) : entry.id,
+              createdTime: change.value.created_time,
+            });
+          }
+        }
+      }
+
+      if (leadgenEvents.length === 0) {
+        return NextResponse.json({
+          status: 'ignored',
+          message: 'No leadgen events found in webhook payload',
+        });
+      }
+
+      const pageAccessToken = process.env.META_PAGE_ACCESS_TOKEN;
+      if (!pageAccessToken) {
+        console.error('[FACEBOOK ADS WEBHOOK] META_PAGE_ACCESS_TOKEN is not set. Cannot fetch lead details from Meta Graph API.');
+        return NextResponse.json({
+          status: 'configuration_required',
+          error: 'META_PAGE_ACCESS_TOKEN environment variable is not configured on the server.',
+          receivedLeadgenIds: leadgenEvents.map((e) => e.leadgenId),
+        });
+      }
+
+      const processed: Array<{ leadgenId: string; leadId: string; leadName: string; duplicate: boolean }> = [];
+      const errors: Array<{ leadgenId: string; error: string }> = [];
+
+      for (const evt of leadgenEvents) {
+        try {
+          const graphLead = await fetchMetaLeadDetails(evt.leadgenId, pageAccessToken);
+          const parsed = extractLeadFromFieldData(Array.isArray(graphLead?.field_data) ? graphLead.field_data : []);
+
+          if (!parsed.phone) {
+            errors.push({
+              leadgenId: evt.leadgenId,
+              error: 'Lead returned from Meta Graph API has no phone number field.',
+            });
+            continue;
+          }
+
+          const metaInfoParts = [
+            graphLead.platform ? `Platform: ${graphLead.platform.toUpperCase()}` : null,
+            graphLead.campaign_name ? `Campaign: ${graphLead.campaign_name}` : null,
+            graphLead.adset_name ? `Ad Set: ${graphLead.adset_name}` : null,
+            graphLead.ad_name ? `Ad: ${graphLead.ad_name}` : null,
+            `Form ID: ${graphLead.form_id || evt.formId || 'N/A'}`,
+            `Leadgen ID: ${evt.leadgenId}`,
+          ].filter(Boolean);
+
+          const notes = [
+            'Ingested via Meta Lead Ads Webhook',
+            ...metaInfoParts,
+            ...parsed.extraNotes,
+          ].join(' | ');
+
+          const { lead, duplicate } = await upsertLeadAndTriggerWorkflow({
+            name: parsed.name || 'Facebook Lead Ad Prospect',
+            phone: parsed.phone,
+            email: parsed.email,
+            preferredSociety: parsed.preferredSociety || undefined,
+            preferredSize: parsed.preferredSize || undefined,
+            budgetMax: parsed.budgetMax,
+            notes,
+            metaMetadata: {
+              leadgenId: evt.leadgenId,
+              formId: graphLead.form_id || evt.formId,
+              campaignId: graphLead.campaign_id,
+              campaignName: graphLead.campaign_name,
+              adId: graphLead.ad_id || evt.adId,
+              platform: graphLead.platform,
+            },
+          });
+
+          processed.push({
+            leadgenId: evt.leadgenId,
+            leadId: lead.id,
+            leadName: lead.name,
+            duplicate,
+          });
+        } catch (err: any) {
+          console.error(`[FACEBOOK ADS WEBHOOK] Failed processing leadgen_id ${evt.leadgenId}:`, err);
+          errors.push({ leadgenId: evt.leadgenId, error: err?.message || 'Unknown error' });
+        }
+      }
+
+      return NextResponse.json({
+        status: errors.length === 0 ? 'success' : processed.length > 0 ? 'partial' : 'error',
+        processedCount: processed.length,
+        errorCount: errors.length,
+        processed,
+        errors,
+      });
+    }
+
+    // --- Branch 2: Direct JSON / Zapier / Make.com / Simulator Payload ---
     let name = body.name || body.fullName || '';
     let phone = body.phone || body.phoneNumber || '';
     let email = body.email || '';
-    let preferredSociety = body.preferredSociety || body.society || 'New City (Phase 2 & Paradise)';
-    let preferredSize = body.preferredSize || body.size || '5 MARLA';
-    let budgetMax = body.budgetMax ? parseFloat(body.budgetMax) : 18500000;
+    let preferredSociety = body.preferredSociety || body.society || '';
+    let preferredSize = body.preferredSize || body.size || '';
+    let budgetMax = parseBudget(body.budgetMax);
     let notes = body.notes || 'Ingested via Facebook / Instagram Lead Ads Webhook';
 
-    // Parse Meta standard field_data array if present
     if (Array.isArray(body.field_data)) {
-      body.field_data.forEach((field: any) => {
-        const fieldName = field.name?.toLowerCase() || '';
-        const val = Array.isArray(field.values) ? field.values[0] : field.values || '';
-        if (fieldName.includes('full_name') || fieldName.includes('name')) name = val;
-        if (fieldName.includes('phone') || fieldName.includes('mobile')) phone = val;
-        if (fieldName.includes('email')) email = val;
-        if (fieldName.includes('society') || fieldName.includes('project')) preferredSociety = val;
-        if (fieldName.includes('budget') || fieldName.includes('size')) notes += ` | ${fieldName}: ${val}`;
-      });
+      const parsed = extractLeadFromFieldData(body.field_data);
+      if (!name) name = parsed.name;
+      if (!phone) phone = parsed.phone;
+      if (!email) email = parsed.email;
+      if (!preferredSociety) preferredSociety = parsed.preferredSociety;
+      if (!preferredSize) preferredSize = parsed.preferredSize;
+      if (budgetMax === null) budgetMax = parsed.budgetMax;
+      if (parsed.extraNotes.length > 0) notes += ` | ${parsed.extraNotes.join(' | ')}`;
     }
 
-    if (!name) name = 'Facebook Lead Ad Prospect';
-    if (!phone) phone = '0321' + Math.floor(1000000 + Math.random() * 9000000);
+    if (!phone) {
+      return NextResponse.json(
+        { status: 'error', error: 'Missing required phone number in webhook payload.' },
+        { status: 400 }
+      );
+    }
 
-    // Sanitize phone
-    let cleanPhone = phone.replace(/[^0-9]/g, '');
-    if (cleanPhone.startsWith('92')) cleanPhone = '0' + cleanPhone.substring(2);
+    const metaParts = [
+      body.campaign_name ? `Campaign: ${body.campaign_name}` : null,
+      body.ad_name ? `Ad: ${body.ad_name}` : null,
+      `Ad Form: ${body.form_id || body.ad_id || 'Lead Form'}`,
+    ].filter(Boolean);
 
-    let lead = await prisma.lead.findFirst({
-      where: { phone: cleanPhone },
+    const { lead, duplicate } = await upsertLeadAndTriggerWorkflow({
+      name: name || 'Facebook Lead Ad Prospect',
+      phone,
+      email,
+      preferredSociety: preferredSociety || undefined,
+      preferredSize: preferredSize || undefined,
+      budgetMax,
+      notes: `${notes} (${metaParts.join(' | ')})`,
+      metaMetadata: {
+        formId: body.form_id,
+        adId: body.ad_id,
+        campaignName: body.campaign_name,
+      },
     });
-
-    if (!lead) {
-      lead = await prisma.lead.create({
-        data: {
-          name,
-          phone: cleanPhone,
-          email: email || null,
-          source: 'FACEBOOK_ADS',
-          stage: 'NEW',
-          score: 80,
-          preferredSociety,
-          preferredSize,
-          budgetMax,
-          notes: `${notes} (Ad Form: ${body.form_id || body.ad_id || 'Lead Form'})`,
-          assignedAgentId: null,
-          assignedAt: null,
-          slaStatus: 'ON_TRACK',
-        },
-      });
-
-      // Distribute fairly via Round-Robin & email assigned sales agent
-      try {
-        await assignLeadRoundRobin(lead.id);
-      } catch (assignErr) {
-        console.error('Round-robin error for Facebook lead:', assignErr);
-      }
-
-      await triggerWorkflow('NEW_LEAD_CREATED', { leadId: lead.id });
-
-      await recordAuditLog({
-        action: 'WEBHOOK_LEAD_INGESTED',
-        targetType: 'LEAD',
-        targetId: lead.id,
-        afterValue: { source: 'FACEBOOK_ADS', leadName: name, phone: cleanPhone },
-      });
-    }
 
     return NextResponse.json({
       status: 'success',
-      message: 'Meta Lead processed successfully into pipeline',
+      message: duplicate
+        ? 'Duplicate lead skipped (already exists in pipeline)'
+        : 'Meta Lead processed successfully into pipeline',
+      duplicate,
       leadId: lead.id,
       leadName: lead.name,
       stage: lead.stage,

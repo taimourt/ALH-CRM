@@ -170,6 +170,9 @@ export default function RolesPage() {
           <Link href="/settings/email" className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 px-3 pb-2">
             Email Engine & Templates
           </Link>
+          <Link href="/settings/integrations" className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 px-3 pb-2 whitespace-nowrap">
+            API & Integrations
+          </Link>
           <Link href="/settings/audit-logs" className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 px-3 pb-2">
             Security Audit Trail
           </Link>

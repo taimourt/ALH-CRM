@@ -47,6 +47,11 @@ export default function ApiIntegrationsManagerPage() {
     facebookAdsLeads: 0,
     googleSheetsLeads: 0,
   });
+  const [metaConfig, setMetaConfig] = useState({
+    verifyTokenConfigured: false,
+    pageAccessTokenConfigured: false,
+    appSecretConfigured: false,
+  });
 
   const baseUrl = typeof window !== 'undefined' ? window.location.origin : 'https://crm.asadlandholdings.com';
 
@@ -62,12 +67,16 @@ export default function ApiIntegrationsManagerPage() {
       const res = await fetch('/api/integrations');
       if (res.ok) {
         const data = await res.json();
+        const fbConnector = data.connectors?.find((c: any) => c.id === 'facebook-lead-ads');
         setStats({
           totalLeads: data.totalLeadsCount || 0,
           googleAdsLeads: data.connectors?.find((c: any) => c.id === 'google-ads')?.ingestedLeads || 0,
-          facebookAdsLeads: data.connectors?.find((c: any) => c.id === 'facebook-lead-ads')?.ingestedLeads || 0,
+          facebookAdsLeads: fbConnector?.ingestedLeads || 0,
           googleSheetsLeads: data.connectors?.find((c: any) => c.id === 'google-sheets')?.ingestedLeads || 0,
         });
+        if (fbConnector?.metaConfig) {
+          setMetaConfig(fbConnector.metaConfig);
+        }
       }
     } catch (err) {
       console.error('Fetch stats error:', err);
@@ -290,14 +299,23 @@ export default function ApiIntegrationsManagerPage() {
           </div>
         </Card>
 
-        <Card className="p-4 flex items-center gap-3.5 border-emerald-200/60 dark:border-emerald-900/40 bg-emerald-50/30 dark:bg-emerald-950/10">
+        <Card className="p-4 flex items-center gap-3.5 border-slate-200/80 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/20">
           <div className="p-2.5 rounded-xl bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 font-black text-sm">
             Meta
           </div>
           <div>
             <div className="text-xs font-bold text-slate-900 dark:text-slate-100">Facebook / Instagram Ads</div>
-            <div className="text-[11px] text-emerald-600 font-semibold flex items-center gap-1 mt-0.5">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" /> Webhook Verified
+            <div
+              className={`text-[11px] font-semibold flex items-center gap-1 mt-0.5 ${
+                metaConfig.pageAccessTokenConfigured ? 'text-emerald-600' : 'text-amber-600'
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  metaConfig.pageAccessTokenConfigured ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'
+                }`}
+              />
+              {metaConfig.pageAccessTokenConfigured ? `Live (${stats.facebookAdsLeads} leads)` : 'Token Setup Required'}
             </div>
           </div>
         </Card>
@@ -521,17 +539,55 @@ export default function ApiIntegrationsManagerPage() {
             </div>
           </div>
 
+          {/* Server Environment Readiness */}
+          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 space-y-2.5">
+            <h4 className="font-bold text-xs text-slate-900 dark:text-slate-100 flex items-center justify-between">
+              <span>Server Environment Variables (for Direct Meta Graph API)</span>
+              <Badge variant={metaConfig.pageAccessTokenConfigured ? 'success' : 'warning'}>
+                {metaConfig.pageAccessTokenConfigured ? 'Ready for Live Leads' : 'Setup Required'}
+              </Badge>
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+              <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 flex items-center justify-between gap-2">
+                <span className="font-mono text-slate-700 dark:text-slate-300 truncate">META_PAGE_ACCESS_TOKEN</span>
+                <Badge variant={metaConfig.pageAccessTokenConfigured ? 'success' : 'danger'}>
+                  {metaConfig.pageAccessTokenConfigured ? 'Set' : 'Missing'}
+                </Badge>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 flex items-center justify-between gap-2">
+                <span className="font-mono text-slate-700 dark:text-slate-300 truncate">META_VERIFY_TOKEN</span>
+                <Badge variant={metaConfig.verifyTokenConfigured ? 'success' : 'warning'}>
+                  {metaConfig.verifyTokenConfigured ? 'Set' : 'Default'}
+                </Badge>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 flex items-center justify-between gap-2">
+                <span className="font-mono text-slate-700 dark:text-slate-300 truncate">META_APP_SECRET</span>
+                <Badge variant={metaConfig.appSecretConfigured ? 'success' : 'outline'}>
+                  {metaConfig.appSecretConfigured ? 'Set' : 'Optional'}
+                </Badge>
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Meta webhooks only send a <code>leadgen_id</code>. Your server uses <code>META_PAGE_ACCESS_TOKEN</code> to fetch the lead&apos;s name, phone, email, and answers from the Meta Graph API (v21.0).
+            </p>
+          </div>
+
           {/* Setup Guide */}
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
             <h4 className="font-bold text-xs text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-emerald-600" /> How to configure in Meta Business Suite / Developers:
+              <ShieldCheck className="w-4 h-4 text-emerald-600" /> Option A: Direct Meta Developers Setup (Free &amp; Instant)
             </h4>
             <ol className="list-decimal list-inside space-y-1 text-slate-600 dark:text-slate-400 text-[11px] leading-relaxed">
-              <li>Log in to <strong>developers.facebook.com</strong> and open your App.</li>
-              <li>Go to <strong>Webhooks</strong>, select <strong>Page</strong> object, and click <strong>Subscribe to this object</strong>.</li>
-              <li>Enter the <strong>Callback URL</strong> and <strong>Verify Token</strong> provided above, then click <strong>Verify and Save</strong>.</li>
-              <li>Subscribe to the <strong>leadgen</strong> event field. Leads from all connected Facebook pages will automatically land in the CRM!</li>
+              <li>Create a Business App in <strong>developers.facebook.com</strong> and add the <strong>Webhooks</strong> product.</li>
+              <li>In <strong>Meta Business Settings &gt; System Users</strong>, generate a permanent token with <code>leads_retrieval</code>, <code>pages_read_engagement</code>, <code>pages_manage_metadata</code>, and <code>pages_show_list</code> for your Facebook Page.</li>
+              <li>Add <code>META_PAGE_ACCESS_TOKEN</code>, <code>META_VERIFY_TOKEN</code>, and (recommended) <code>META_APP_SECRET</code> to your hosting environment (Vercel / VPS) and redeploy.</li>
+              <li>In <strong>Webhooks &gt; Page</strong>, set Callback URL and Verify Token above, click <strong>Verify and Save</strong>, and subscribe to <strong>leadgen</strong>.</li>
+              <li>Subscribe your Page to the App via Graph API Explorer: <code>POST /&#123;PAGE_ID&#125;/subscribed_apps?subscribed_fields=leadgen</code> using your Page Access Token.</li>
+              <li>Test using the <strong>Meta Lead Ads Testing Tool</strong> — leads will appear automatically in your pipeline.</li>
             </ol>
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-400">
+              <strong>Option B (No-Code — Zapier / Make.com / Pabbly):</strong> Connect <em>Facebook Lead Ads → New Lead</em> to a <strong>POST Webhook</strong> sending JSON (<code>name</code>, <code>phone</code>, <code>email</code>, <code>preferredSociety</code>, <code>preferredSize</code>, <code>budgetMax</code>) directly to the Callback URL above — no Meta App or token required.
+            </div>
           </div>
         </Card>
       )}

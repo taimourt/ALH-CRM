@@ -65,6 +65,9 @@ export default function AuditLogsPage() {
         <Link href="/settings/email" className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 px-3 pb-2">
           Email Templates & Logs
         </Link>
+        <Link href="/settings/integrations" className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 px-3 pb-2 whitespace-nowrap">
+          API & Integrations
+        </Link>
         <Link href="/settings/audit-logs" className="text-brand-600 border-b-2 border-brand-600 pb-2 px-1">
           Audit Trail Logs
         </Link>

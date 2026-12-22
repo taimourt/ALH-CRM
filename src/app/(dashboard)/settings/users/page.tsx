@@ -232,6 +232,9 @@ export default function UsersPage() {
         <Link href="/settings/email" className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 px-3 pb-2">
           Email Templates & Logs
         </Link>
+        <Link href="/settings/integrations" className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 px-3 pb-2 whitespace-nowrap">
+          API & Integrations
+        </Link>
         <Link href="/settings/audit-logs" className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 px-3 pb-2">
           Audit Trail Logs
         </Link>

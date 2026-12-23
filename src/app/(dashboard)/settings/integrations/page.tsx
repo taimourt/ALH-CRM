@@ -52,6 +52,8 @@ export default function ApiIntegrationsManagerPage() {
     pageAccessTokenConfigured: false,
     appSecretConfigured: false,
   });
+  const [fbDiagLoading, setFbDiagLoading] = useState(false);
+  const [fbDiag, setFbDiag] = useState<any | null>(null);
 
   const baseUrl = typeof window !== 'undefined' ? window.location.origin : 'https://crm.asadlandholdings.com';
 
@@ -86,6 +88,24 @@ export default function ApiIntegrationsManagerPage() {
   useEffect(() => {
     fetchStats();
   }, []);
+
+  const handleRunFbDiagnostics = async () => {
+    setFbDiagLoading(true);
+    try {
+      const res = await fetch('/api/integrations/facebook/status');
+      const data = await res.json();
+      if (res.ok) {
+        setFbDiag(data);
+        toast('Diagnostics Complete', 'Checked live Meta Graph API token, Page subscription, and webhook logs.', 'success');
+      } else {
+        toast('Diagnostics Failed', data.error || 'Could not run diagnostics.', 'error');
+      }
+    } catch {
+      toast('Network Error', 'Failed to reach diagnostics endpoint.', 'error');
+    } finally {
+      setFbDiagLoading(false);
+    }
+  };
 
   // Simulator test functions
   const handleTestGoogleAds = async () => {
@@ -570,6 +590,125 @@ export default function ApiIntegrationsManagerPage() {
             <p className="text-[11px] text-slate-500">
               Meta webhooks only send a <code>leadgen_id</code>. Your server uses <code>META_PAGE_ACCESS_TOKEN</code> to fetch the lead&apos;s name, phone, email, and answers from the Meta Graph API (v21.0).
             </p>
+          </div>
+
+          {/* Live Meta Diagnostics */}
+          <div className="p-4 rounded-xl border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/20 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h4 className="font-bold text-xs text-slate-900 dark:text-slate-100">
+                  Live Meta Connection Diagnostics
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  Checks your Page Access Token, Page webhook subscription (<code>leadgen</code>), active Lead Forms, and recent webhook errors.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handleRunFbDiagnostics}
+                isLoading={fbDiagLoading}
+                className="shrink-0 gap-1.5 text-xs font-bold border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-300"
+              >
+                <Activity className="w-3.5 h-3.5" />
+                Run Live Diagnostics
+              </Button>
+            </div>
+
+            {fbDiag && (
+              <div className="space-y-2.5 text-[11px]">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+                    <div className="flex items-center justify-between font-bold">
+                      <span>1. Page Token</span>
+                      <Badge variant={fbDiag.diagnostics?.page?.ok ? 'success' : 'danger'}>
+                        {fbDiag.diagnostics?.page?.ok ? 'Valid' : 'Error'}
+                      </Badge>
+                    </div>
+                    <p className="text-slate-500 break-words">
+                      {fbDiag.diagnostics?.page?.ok
+                        ? `${fbDiag.diagnostics.page.name} (ID: ${fbDiag.diagnostics.page.id})`
+                        : fbDiag.diagnostics?.page?.error || 'Invalid token'}
+                    </p>
+                  </div>
+
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+                    <div className="flex items-center justify-between font-bold">
+                      <span>2. Page Subscribed</span>
+                      <Badge variant={fbDiag.diagnostics?.subscribedApps?.leadgenSubscribed ? 'success' : 'danger'}>
+                        {fbDiag.diagnostics?.subscribedApps?.leadgenSubscribed ? 'Yes (leadgen)' : 'No'}
+                      </Badge>
+                    </div>
+                    <p className="text-slate-500 break-words">
+                      {fbDiag.diagnostics?.subscribedApps?.ok
+                        ? fbDiag.diagnostics.subscribedApps.leadgenSubscribed
+                          ? 'Your Page is actively sending leadgen events to your App.'
+                          : 'Page is NOT subscribed to leadgen! Run POST /{PAGE_ID}/subscribed_apps?subscribed_fields=leadgen.'
+                        : fbDiag.diagnostics?.subscribedApps?.error || 'Could not check subscriptions'}
+                    </p>
+                  </div>
+
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+                    <div className="flex items-center justify-between font-bold">
+                      <span>3. Lead Forms</span>
+                      <Badge variant={fbDiag.diagnostics?.leadForms?.ok ? 'success' : 'danger'}>
+                        {fbDiag.diagnostics?.leadForms?.ok
+                          ? `${fbDiag.diagnostics.leadForms.forms?.length || 0} found`
+                          : 'Error'}
+                      </Badge>
+                    </div>
+                    <p className="text-slate-500 break-words">
+                      {fbDiag.diagnostics?.leadForms?.ok
+                        ? fbDiag.diagnostics.leadForms.forms?.length > 0
+                          ? fbDiag.diagnostics.leadForms.forms
+                              .slice(0, 3)
+                              .map((f: any) => `${f.name} (${f.leads_count ?? 0} leads)`)
+                              .join(' • ')
+                          : 'No lead forms found on this Page.'
+                        : fbDiag.diagnostics?.leadForms?.error || 'Permission missing'}
+                    </p>
+                  </div>
+                </div>
+
+                {(fbDiag.envCheck?.pageAccessTokenHadExtraChars ||
+                  fbDiag.envCheck?.appSecretHadExtraChars ||
+                  fbDiag.envCheck?.verifyTokenHadExtraChars) && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-200">
+                    Warning: One or more Meta env vars had extra spaces or quotes around them (now auto-trimmed by server).
+                  </div>
+                )}
+
+                {!fbDiag.roundRobinEnabled && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-200">
+                    Note: Round-Robin auto-assignment is currently <strong>PAUSED</strong>. Incoming Facebook leads land in the <strong>Unassigned Pool</strong> (visible only to Admins/Managers until assigned).
+                  </div>
+                )}
+
+                {Array.isArray(fbDiag.recentEvents) && fbDiag.recentEvents.length > 0 && (
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                    <div className="font-bold text-slate-700 dark:text-slate-200">Recent Webhook Events</div>
+                    <div className="max-h-40 overflow-y-auto space-y-1 font-mono text-[10px]">
+                      {fbDiag.recentEvents.slice(0, 8).map((ev: any) => (
+                        <div
+                          key={ev.id}
+                          className="p-1.5 rounded bg-slate-50 dark:bg-slate-800/60 flex items-start justify-between gap-2"
+                        >
+                          <span className="text-slate-700 dark:text-slate-300 break-all">
+                            <strong>{ev.action === 'FACEBOOK_WEBHOOK_EVENT' ? ev.data?.status : ev.data?.source}</strong>
+                            {ev.data?.error ? ` — ${ev.data.error}` : ''}
+                            {ev.data?.leadName ? ` — ${ev.data.leadName} (${ev.data.phone})` : ''}
+                          </span>
+                          <span className="text-slate-400 shrink-0">
+                            {new Date(ev.createdAt).toLocaleString()}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Setup Guide */}

@@ -43,11 +43,31 @@ function parseBudget(raw: unknown): number | null {
   return num;
 }
 
+function stripQuotesAndTrim(val: string | undefined): string {
+  if (!val) return '';
+  return val.trim().replace(/^["']|["']$/g, '').trim();
+}
+
+async function logWebhookEvent(status: string, details: Record<string, any>) {
+  try {
+    await recordAuditLog({
+      action: 'FACEBOOK_WEBHOOK_EVENT',
+      targetType: 'INTEGRATION',
+      afterValue: {
+        status,
+        ...details,
+      },
+    });
+  } catch (err) {
+    console.error('[FACEBOOK ADS WEBHOOK] Failed to record AuditLog:', err);
+  }
+}
+
 function verifyMetaSignature(rawBody: string, signatureHeader: string | null, appSecret: string): boolean {
   if (!signatureHeader || !signatureHeader.startsWith('sha256=')) {
     return false;
   }
-  const providedSig = signatureHeader.slice('sha256='.length);
+  const providedSig = signatureHeader.slice('sha256='.length).trim();
   const expectedSig = crypto.createHmac('sha256', appSecret).update(rawBody, 'utf8').digest('hex');
 
   const providedBuf = Buffer.from(providedSig, 'hex');
@@ -230,7 +250,7 @@ export async function GET(request: Request) {
   const token = searchParams.get('hub.verify_token');
   const challenge = searchParams.get('hub.challenge');
 
-  const expectedToken = process.env.META_VERIFY_TOKEN || DEFAULT_VERIFY_TOKEN;
+  const expectedToken = stripQuotesAndTrim(process.env.META_VERIFY_TOKEN) || DEFAULT_VERIFY_TOKEN;
 
   if (mode === 'subscribe' && token === expectedToken) {
     console.log('[FACEBOOK ADS WEBHOOK] Verification challenge passed.');
@@ -256,13 +276,21 @@ export async function POST(request: Request) {
     }
 
     const isMetaEnvelope = body?.object === 'page' && Array.isArray(body?.entry);
-    const appSecret = process.env.META_APP_SECRET;
+    const appSecret = stripQuotesAndTrim(process.env.META_APP_SECRET);
     const signatureHeader = request.headers.get('x-hub-signature-256');
 
     if (appSecret && (signatureHeader || isMetaEnvelope)) {
       const valid = verifyMetaSignature(rawBody, signatureHeader, appSecret);
       if (!valid) {
         console.warn('[FACEBOOK ADS WEBHOOK] Invalid X-Hub-Signature-256 signature.');
+        await logWebhookEvent('SIGNATURE_MISMATCH', {
+          signaturePresent: Boolean(signatureHeader),
+          isMetaEnvelope,
+          entryCount: Array.isArray(body?.entry) ? body.entry.length : 0,
+          error: signatureHeader
+            ? 'X-Hub-Signature-256 did not match META_APP_SECRET. Check App Secret in Vercel.'
+            : 'Missing X-Hub-Signature-256 header on Meta page event.',
+        });
         return NextResponse.json({ status: 'error', error: 'Invalid webhook signature' }, { status: 403 });
       }
     }
@@ -300,9 +328,13 @@ export async function POST(request: Request) {
         });
       }
 
-      const pageAccessToken = process.env.META_PAGE_ACCESS_TOKEN;
+      const pageAccessToken = stripQuotesAndTrim(process.env.META_PAGE_ACCESS_TOKEN);
       if (!pageAccessToken) {
         console.error('[FACEBOOK ADS WEBHOOK] META_PAGE_ACCESS_TOKEN is not set. Cannot fetch lead details from Meta Graph API.');
+        await logWebhookEvent('MISSING_TOKEN', {
+          leadgenIds: leadgenEvents.map((e) => e.leadgenId),
+          error: 'META_PAGE_ACCESS_TOKEN environment variable is not configured on the server.',
+        });
         return NextResponse.json({
           status: 'configuration_required',
           error: 'META_PAGE_ACCESS_TOKEN environment variable is not configured on the server.',
@@ -319,9 +351,19 @@ export async function POST(request: Request) {
           const parsed = extractLeadFromFieldData(Array.isArray(graphLead?.field_data) ? graphLead.field_data : []);
 
           if (!parsed.phone) {
+            const fieldNames = Array.isArray(graphLead?.field_data)
+              ? graphLead.field_data.map((f: any) => f?.name).filter(Boolean)
+              : [];
+            const errMsg = `Lead returned from Meta Graph API has no phone number field. Fields received: ${fieldNames.join(', ') || 'none'}`;
+            await logWebhookEvent('MISSING_PHONE', {
+              leadgenId: evt.leadgenId,
+              formId: evt.formId,
+              fieldNames,
+              error: errMsg,
+            });
             errors.push({
               leadgenId: evt.leadgenId,
-              error: 'Lead returned from Meta Graph API has no phone number field.',
+              error: errMsg,
             });
             continue;
           }
@@ -367,6 +409,12 @@ export async function POST(request: Request) {
           });
         } catch (err: any) {
           console.error(`[FACEBOOK ADS WEBHOOK] Failed processing leadgen_id ${evt.leadgenId}:`, err);
+          await logWebhookEvent('GRAPH_API_ERROR', {
+            leadgenId: evt.leadgenId,
+            formId: evt.formId,
+            pageId: evt.pageId,
+            error: err?.message || 'Unknown error',
+          });
           errors.push({ leadgenId: evt.leadgenId, error: err?.message || 'Unknown error' });
         }
       }

@@ -40,6 +40,7 @@ function parseBudget(raw: unknown): number | null {
 
   if (str.includes('crore') || /\bcr\b/.test(str)) return Math.round(num * 10000000);
   if (str.includes('lakh') || str.includes('lac')) return Math.round(num * 100000);
+  if (/\d\s*k\b/.test(str)) return Math.round(num * 1000);
   return num;
 }
 
@@ -102,6 +103,12 @@ function extractLeadFromFieldData(fieldData: any[]): ParsedLeadFields {
     } else if (key === 'last_name') {
       lastName = val;
     } else if (
+      !fullName &&
+      key.includes('name') &&
+      !/(company|business|project|society|campaign|ad|page|city|branch|developer)/.test(key)
+    ) {
+      fullName = val;
+    } else if (
       key.includes('phone') ||
       key.includes('mobile') ||
       key.includes('whatsapp') ||
@@ -120,9 +127,17 @@ function extractLeadFromFieldData(fieldData: any[]): ParsedLeadFields {
     } else if (key.includes('size') || key.includes('marla') || key.includes('kanal')) {
       preferredSize = val;
       extraNotes.push(`${field.name}: ${val}`);
-    } else if (key.includes('budget') || key.includes('price') || key.includes('investment')) {
+    } else if (
+      key.includes('budget') ||
+      key.includes('price') ||
+      key.includes('investment') ||
+      key.includes('downpayment') ||
+      key.includes('down_payment') ||
+      key.includes('afford') ||
+      key.includes('deposit')
+    ) {
       const parsed = parseBudget(val);
-      if (parsed && parsed >= 100000) budgetMax = parsed;
+      if (parsed && parsed >= 50000) budgetMax = parsed;
       extraNotes.push(`${field.name}: ${val}`);
     } else {
       extraNotes.push(`${field.name}: ${val}`);
@@ -200,15 +215,15 @@ async function upsertLeadAndTriggerWorkflow(params: {
 
   const lead = await prisma.lead.create({
     data: {
-      name: params.name || 'Facebook Lead Ad Prospect',
+      name: params.name || `Facebook Lead (${cleanPhone})`,
       phone: cleanPhone,
       email: params.email || null,
       source: 'FACEBOOK_ADS',
       stage: 'NEW',
       score: 80,
-      preferredSociety: params.preferredSociety || 'New City (Phase 2 & Paradise)',
-      preferredSize: params.preferredSize || '5 MARLA',
-      budgetMax: params.budgetMax ?? 18500000,
+      preferredSociety: params.preferredSociety || null,
+      preferredSize: params.preferredSize || null,
+      budgetMax: params.budgetMax ?? null,
       notes: params.notes,
       assignedAgentId: null,
       assignedAt: null,
@@ -383,8 +398,13 @@ export async function POST(request: Request) {
             ...parsed.extraNotes,
           ].join(' | ');
 
+          const platformLabel = String(graphLead.platform || '').toLowerCase() === 'ig'
+            ? 'Instagram'
+            : 'Facebook';
+          const fallbackName = `${platformLabel} Lead (${normalizePakistanPhone(parsed.phone)})`;
+
           const { lead, duplicate } = await upsertLeadAndTriggerWorkflow({
-            name: parsed.name || 'Facebook Lead Ad Prospect',
+            name: parsed.name || fallbackName,
             phone: parsed.phone,
             email: parsed.email,
             preferredSociety: parsed.preferredSociety || undefined,
@@ -462,7 +482,7 @@ export async function POST(request: Request) {
     ].filter(Boolean);
 
     const { lead, duplicate } = await upsertLeadAndTriggerWorkflow({
-      name: name || 'Facebook Lead Ad Prospect',
+      name: name || `Facebook Lead (${normalizePakistanPhone(phone)})`,
       phone,
       email,
       preferredSociety: preferredSociety || undefined,

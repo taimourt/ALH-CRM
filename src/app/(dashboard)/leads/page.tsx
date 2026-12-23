@@ -891,13 +891,14 @@ function LeadsPageContent() {
                                 <div className="flex items-center gap-1">
                                   <Building className="w-3 h-3 text-slate-400" />
                                   <span className="font-semibold text-slate-700 dark:text-slate-300 truncate">
-                                    {lead.preferredSociety || 'Kohistan Enclave'} • {lead.preferredSize || '10 Marla'}
+                                    {lead.preferredSociety || 'Not specified'}
+                                    {lead.preferredSize ? ` • ${lead.preferredSize}` : ''}
                                   </span>
                                 </div>
                                 <div className="flex items-center gap-1">
                                   <DollarSign className="w-3 h-3 text-slate-400" />
                                   <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
-                                    {formatPKR(lead.budgetMax || 15000000)}
+                                    {lead.budgetMax ? formatPKR(lead.budgetMax) : 'Not specified'}
                                   </span>
                                 </div>
                               </div>
@@ -1001,7 +1002,8 @@ function LeadsPageContent() {
                         <td className="p-3.5 font-mono text-emerald-600">{lead.phone}</td>
                         <td className="p-3.5 text-slate-700 dark:text-slate-300">
                           <div>
-                            {lead.preferredSociety || 'Kohistan Enclave'} • {lead.preferredSize || '10 Marla'}
+                            {lead.preferredSociety || 'Not specified'}
+                            {lead.preferredSize ? ` • ${lead.preferredSize}` : ''}
                           </div>
                           {isConstruction && (
                             <span className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border border-amber-300/60 dark:border-amber-700/60">
@@ -1018,7 +1020,7 @@ function LeadsPageContent() {
                           )}
                         </td>
                         <td className="p-3.5 font-mono font-bold text-slate-900 dark:text-slate-100">
-                          {formatPKR(lead.budgetMax || 15000000)}
+                          {lead.budgetMax ? formatPKR(lead.budgetMax) : 'Not specified'}
                         </td>
                         <td className="p-3.5">
                           <Badge variant={lead.stage === 'CLOSED_LOST' ? 'danger' : 'purple'}>{lead.stage}</Badge>
@@ -1700,13 +1702,21 @@ function LeadsPageContent() {
               <div className="flex items-center justify-between">
                 <span className="text-slate-500">Target Society</span>
                 <span className="font-bold text-slate-800 dark:text-slate-200">
-                  {selectedLead.preferredSociety || 'Kohistan Enclave'}
+                  {selectedLead.preferredSociety || 'Not specified'}
                 </span>
               </div>
+              {selectedLead.preferredSize && (
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500">Preferred Size</span>
+                  <span className="font-bold text-slate-800 dark:text-slate-200">
+                    {selectedLead.preferredSize}
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between">
-                <span className="text-slate-500">Budget Max</span>
+                <span className="text-slate-500">Budget / Downpayment</span>
                 <span className="font-bold font-mono text-slate-900 dark:text-slate-100">
-                  {formatPKR(selectedLead.budgetMax || 15000000)}
+                  {selectedLead.budgetMax ? formatPKR(selectedLead.budgetMax) : 'Not specified'}
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -1714,6 +1724,42 @@ function LeadsPageContent() {
                 <Badge variant={selectedLead.stage === 'CLOSED_LOST' ? 'danger' : 'purple'}>{selectedLead.stage}</Badge>
               </div>
             </div>
+
+            {/* Lead Notes & Form Answers */}
+            {selectedLead.notes && (() => {
+              const inboxMatch = String(selectedLead.notes).match(/inbox_url:\s*(https?:\/\/\S+)/i);
+              const cleanNotes = String(selectedLead.notes)
+                .split('|')
+                .map((part) => part.trim())
+                .filter((part) => part && !/^inbox_url:/i.test(part));
+
+              return (
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 text-brand-600" /> Lead Notes &amp; Form Details
+                    </span>
+                    {inboxMatch && (
+                      <a
+                        href={inboxMatch[1]}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
+                      >
+                        Open Meta Chat <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                  <div className="space-y-1 text-[11px] text-slate-600 dark:text-slate-300">
+                    {cleanNotes.map((line, idx) => (
+                      <div key={idx} className="break-words">
+                        {line}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Construction & BOQ Cost Estimator Card */}
             <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2.5">

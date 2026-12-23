@@ -157,6 +157,80 @@ function extractLeadFromFieldData(fieldData: any[]): ParsedLeadFields {
   };
 }
 
+async function resolveNameFromMetaProfile(
+  fieldData: any[],
+  pageId: string | undefined,
+  accessToken: string
+): Promise<{ name: string; lookupError?: string; candidateId?: string }> {
+  let candidateId = '';
+
+  for (const field of fieldData) {
+    const key = String(field?.name || '').toLowerCase().trim();
+    const rawVal = Array.isArray(field?.values) ? field.values[0] : field?.values;
+    const val = String(rawVal ?? '').trim();
+    if (!val) continue;
+
+    if (key === 'psid' || key === 'sender_id' || key === 'user_id') {
+      candidateId = val;
+      break;
+    }
+
+    if (key.includes('inbox_url')) {
+      const match = val.match(/business\.facebook\.com\/latest\/(\d+)/i) || val.match(/[?&](?:psid|selected_item_id)=(\d+)/i);
+      if (match?.[1]) {
+        candidateId = match[1];
+      }
+    }
+  }
+
+  if (!candidateId) {
+    return { name: '', lookupError: 'No psid or inbox_url ID present in Meta field_data' };
+  }
+
+  let lastError = '';
+
+  // Attempt 1: Direct profile lookup by PSID/user ID
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(candidateId)}?fields=name,first_name,last_name`,
+      { headers: { Authorization: `Bearer ${accessToken}` }, cache: 'no-store' }
+    );
+    const data = await res.json();
+    if (res.ok) {
+      const resolved = String(data?.name || `${data?.first_name || ''} ${data?.last_name || ''}`).trim();
+      if (resolved) return { name: resolved, candidateId };
+    } else if (data?.error?.message) {
+      lastError = data.error.message;
+    }
+  } catch (err: any) {
+    lastError = err?.message || 'Profile lookup failed';
+  }
+
+  // Attempt 2: Page conversation lookup by user_id (requires pages_messaging)
+  if (pageId) {
+    try {
+      const res = await fetch(
+        `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(pageId)}/conversations?user_id=${encodeURIComponent(candidateId)}&fields=participants`,
+        { headers: { Authorization: `Bearer ${accessToken}` }, cache: 'no-store' }
+      );
+      const data = await res.json();
+      if (res.ok && Array.isArray(data?.data) && data.data.length > 0) {
+        const participants: any[] = data.data[0]?.participants?.data || [];
+        const prospect = participants.find((p) => String(p?.id) !== String(pageId) && p?.name);
+        if (prospect?.name) {
+          return { name: String(prospect.name).trim(), candidateId };
+        }
+      } else if (data?.error?.message) {
+        lastError = data.error.message;
+      }
+    } catch (err: any) {
+      lastError = err?.message || lastError;
+    }
+  }
+
+  return { name: '', candidateId, lookupError: lastError || 'Meta did not return a profile name' };
+}
+
 async function fetchMetaLeadDetails(leadgenId: string, accessToken: string) {
   const fields = [
     'id',
@@ -363,7 +437,24 @@ export async function POST(request: Request) {
       for (const evt of leadgenEvents) {
         try {
           const graphLead = await fetchMetaLeadDetails(evt.leadgenId, pageAccessToken);
-          const parsed = extractLeadFromFieldData(Array.isArray(graphLead?.field_data) ? graphLead.field_data : []);
+          const rawFieldData = Array.isArray(graphLead?.field_data) ? graphLead.field_data : [];
+          const parsed = extractLeadFromFieldData(rawFieldData);
+
+          if (!parsed.name) {
+            const fieldNames = rawFieldData.map((f: any) => f?.name).filter(Boolean);
+            const lookup = await resolveNameFromMetaProfile(rawFieldData, evt.pageId, pageAccessToken);
+            if (lookup.name) {
+              parsed.name = lookup.name;
+            } else {
+              await logWebhookEvent('NAME_NOT_IN_FORM', {
+                leadgenId: evt.leadgenId,
+                formId: graphLead.form_id || evt.formId,
+                fieldNames,
+                candidateId: lookup.candidateId || null,
+                error: lookup.lookupError,
+              });
+            }
+          }
 
           if (!parsed.phone) {
             const fieldNames = Array.isArray(graphLead?.field_data)
